@@ -120,6 +120,27 @@ it('charges nothing and says so when the container is not stated', function (): 
         ->and(RateLimit::DepositUnsettled->callerCanClose())->toBeTrue();
 });
 
+it('charges the deposit unless the buyer declares the containers are not for end consumers here', function (): void {
+    // Germany's Exporterklärung (VerpackDG § 46 Abs. 4 Nr. 1), filed as an exclusion on
+    // subject evidence: a sale that does not state it owes the deposit.
+    config()->set('tax.register.store', config('tax.register.store').'/deposits');
+    FakeRegister::at(config('tax.register.store'))
+        ->category('goods')->category('goods.beverages', 'goods')
+        ->named('eu:DK', 'Denmark')
+        ->rate('eu:DK', '25', from: '1990-01-01')
+        ->rate('eu:DK', '0', 'standard', 'goods.beverages', from: '2026-10-15', extra: depositRow('3.00', ['fact' => 'packaging.volumeCl', 'op' => 'exceeds', 'value' => '99', 'says' => 'over 99 cl'], ['conditions' => [
+            ['kind' => 'applies_only_to', 'says' => 'over 99 cl', 'predicate' => ['fact' => 'packaging.volumeCl', 'op' => 'exceeds', 'value' => '99', 'says' => 'over 99 cl']],
+            ['kind' => 'excludes', 'says' => 'Exporterklärung', 'predicate' => ['not' => ['fact' => 'evidence.containersNotForFinalConsumersInTheState', 'op' => 'eq', 'value' => true, 'says' => 'Exporterklärung']]],
+        ]]))
+        ->install();
+    $large = ['packaging.material' => 'plastic', 'packaging.volumeCl' => '150'];
+    $calculator = app(TaxCalculator::class);
+
+    expect(depositOn($calculator->assess(drink('10.00', $large)))[0])->toBe('3.00')
+        ->and($calculator->assess(drink('10.00', $large))->limitedBy)->toBeNull()
+        ->and($calculator->assess(drink('10.00', [...$large, 'evidence.containersNotForFinalConsumersInTheState' => true]))->charges)->toBe([]);
+});
+
 it('charges no deposit on goods that are not a beverage', function (): void {
     installDanishDeposits();
 

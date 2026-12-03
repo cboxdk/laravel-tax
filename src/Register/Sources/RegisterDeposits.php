@@ -57,6 +57,10 @@ readonly class RegisterDeposits implements DepositSource
         }
 
         $key = $query->categoryKey ?? CategoryMap::keyFor($query->category);
+        // Evidence nobody stated is evidence not held, as for an exemption certificate:
+        // a German deposit is spared only on the buyer's export declaration (VerpackDG
+        // § 46 Abs. 4 Nr. 1), and a sale that does not mention one owes it.
+        $facts = $query->establishedFacts()->withDefault('evidence.containersNotForFinalConsumersInTheState', false);
         $applies = [];
         $unsettled = false;
         $code = null;
@@ -66,7 +70,7 @@ readonly class RegisterDeposits implements DepositSource
                 continue;
             }
 
-            $read = $this->resolver->deposits($this->dataset->ratesFor($candidate), $key, $query->commodityCode, $query->on(), $query->establishedFacts());
+            $read = $this->resolver->deposits($this->dataset->ratesFor($candidate), $key, $query->commodityCode, $query->on(), $facts);
 
             if ($read['applies'] !== []) {
                 $applies = [...$applies, ...$read['applies']];
