@@ -185,7 +185,8 @@ it('says what pricing reads when a store command runs beside another dataset', f
 
 it('says nothing extra when the file store is what pricing reads', function (): void {
     $this->artisan('tax:data:status', ['--offline' => true])
-        ->doesntExpectOutputToContain('This command manages the file store only');
+        ->doesntExpectOutputToContain('This command manages the file store only')
+        ->assertSuccessful();
 });
 
 it('boots and runs the store commands when the bound dataset cannot be opened', function (): void {
