@@ -1,0 +1,131 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cbox\Tax\Register\Sources;
+
+use Brick\Math\RoundingMode;
+use Brick\Money\Money;
+use Cbox\Tax\Contracts\DepositSource;
+use Cbox\Tax\Contracts\RegisterData;
+use Cbox\Tax\Enums\JurisdictionLevel;
+use Cbox\Tax\Enums\RateLimit;
+use Cbox\Tax\Enums\TaxTreatment;
+use Cbox\Tax\Exceptions\UnresolvedTaxRule;
+use Cbox\Tax\Register\Reader\CategoryMap;
+use Cbox\Tax\Register\Reader\RateResolver;
+use Cbox\Tax\Register\Reader\Shape;
+use Cbox\Tax\ValueObjects\FlatCharge;
+use Cbox\Tax\ValueObjects\TaxAssessment;
+use Cbox\Tax\ValueObjects\TaxQuery;
+
+/**
+ * The deposits the register files, put on the supply they reach: a `deposit` row per
+ * class of container, an amount per container (Denmark's pantbekendtgørelse: 1.00,
+ * 1.50 or 3.00 kr. "inklusiv moms").
+ *
+ * ONE CHARGE PER LINE, the amount times the quantity, in the place the supply is
+ * taxed. Nothing is guessed:
+ *
+ * - a container the facts do not place in a class is charged nothing and flagged
+ *   ({@see RateLimit::DepositUnsettled}); the caller states the container;
+ * - two classes answering one container with different amounts is refused, because
+ *   the register files them to partition the containers;
+ * - a sale on which the seller charges no tax (reverse charge, export, a supply
+ *   outside the scope), or priced in another currency than the deposit, is charged
+ *   nothing and flagged ({@see RateLimit::DepositUnpriced}): whether the deposit is
+ *   owed there is not read yet;
+ * - the VAT inside the deposit is stated only where the row says the place counts it
+ *   in the taxable amount at the line's rate (`vat: included_at_line_rate`); a row
+ *   that does not say is charged as published and flagged
+ *   ({@see RateLimit::DepositVatUnstated}).
+ */
+readonly class RegisterDeposits implements DepositSource
+{
+    /** The outcomes on which the seller charges the place's tax, and so its deposit. */
+    private const array CHARGED = [TaxTreatment::Standard, TaxTreatment::ZeroRated, TaxTreatment::Exempt];
+
+    public function __construct(
+        private RegisterData $dataset,
+        private RateResolver $resolver = new RateResolver,
+    ) {}
+
+    public function withDeposits(TaxQuery $query, TaxAssessment $assessment): TaxAssessment
+    {
+        if (! $this->dataset->isInstalled()) {
+            return $assessment;
+        }
+
+        $key = $query->categoryKey ?? CategoryMap::keyFor($query->category);
+        $applies = [];
+        $unsettled = false;
+        $code = null;
+
+        foreach ($this->dataset->codesForCountry($assessment->placeOfSupply->country->value, $query->on()) as $candidate) {
+            if (! $this->dataset->carries($candidate)) {
+                continue;
+            }
+
+            $read = $this->resolver->deposits($this->dataset->ratesFor($candidate), $key, $query->commodityCode, $query->on(), $query->establishedFacts());
+
+            if ($read['applies'] !== []) {
+                $applies = [...$applies, ...$read['applies']];
+                $code ??= $candidate;
+            }
+
+            $unsettled = $unsettled || $read['unsettled'] !== [];
+        }
+
+        if ($applies === []) {
+            return $unsettled ? $this->flag($assessment, RateLimit::DepositUnsettled) : $assessment;
+        }
+
+        $amounts = array_values(array_unique(array_map(static function (array $rate): string {
+            $unit = Shape::map($rate['perUnit'] ?? null);
+
+            return (Shape::text($unit['amount'] ?? null) ?? '').' '.(Shape::text($unit['currency'] ?? null) ?? '');
+        }, $applies)));
+
+        if (count($amounts) > 1) {
+            throw new UnresolvedTaxRule(sprintf(
+                'The register files more than one deposit for this container (%s); no deposit is charged rather than either.',
+                implode(', ', $amounts),
+            ));
+        }
+
+        [$amount, $currency] = explode(' ', $amounts[0]);
+
+        if (! is_numeric($amount) || $currency !== $query->amount->getCurrency()->getCurrencyCode() || ! in_array($assessment->treatment, self::CHARGED, true)) {
+            return $this->flag($assessment, RateLimit::DepositUnpriced);
+        }
+
+        $charge = Money::of($amount, $currency)->multipliedBy($query->quantity);
+        $charge = $query->amount->isNegative() ? $charge->negated() : $charge;
+        $vat = Shape::text($applies[0]['vat'] ?? null);
+        $included = null;
+
+        if ($vat === 'included_at_line_rate') {
+            $percentage = $assessment->rate?->effectivePercentage();
+            $included = $percentage === null || $percentage->isZero()
+                ? Money::zero($currency)
+                : $charge->multipliedBy($percentage)->dividedBy($percentage->plus(100), RoundingMode::HalfUp);
+        }
+
+        $assessment = $assessment->with(charges: [...$assessment->charges, new FlatCharge(
+            strtolower($assessment->placeOfSupply->country->value).'_deposit',
+            (Shape::text(Shape::map($this->dataset->jurisdiction((string) $code))['name'] ?? null) ?? (string) $code).' deposit',
+            $charge,
+            JurisdictionLevel::Country,
+            true,
+            $included,
+        )]);
+
+        return $vat === null ? $this->flag($assessment, RateLimit::DepositVatUnstated) : $assessment;
+    }
+
+    /** Flag the assessment, without hiding a limit it already carries. */
+    private function flag(TaxAssessment $assessment, RateLimit $limit): TaxAssessment
+    {
+        return $assessment->limitedBy === null ? $assessment->with(limitedBy: $limit) : $assessment;
+    }
+}

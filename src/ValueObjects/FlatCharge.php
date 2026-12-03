@@ -35,5 +35,11 @@ readonly class FlatCharge
         public JurisdictionLevel $level = JurisdictionLevel::State,
         /** False when the seller must bear it and may not bill it on. */
         public bool $passedToBuyer = true,
+        /**
+         * The VAT inside `amount`, where the place counts the charge in the taxable
+         * amount and states it including VAT — Denmark's pant. Null where the charge
+         * carries none or the register does not say; never added to `amount`.
+         */
+        public ?Money $includedTax = null,
     ) {}
 }
