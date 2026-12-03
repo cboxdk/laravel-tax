@@ -16,6 +16,7 @@ use Cbox\Tax\Catalogue\EmptyProductCatalogue;
 use Cbox\Tax\Concerns\AppliesSmallBusinessExemption;
 use Cbox\Tax\Concerns\AssessesMarginSales;
 use Cbox\Tax\Concerns\AssessesOrders;
+use Cbox\Tax\Contracts\DepositSource;
 use Cbox\Tax\Contracts\EuTerritories;
 use Cbox\Tax\Contracts\ExchangeRates;
 use Cbox\Tax\Contracts\FlatChargeSource;
@@ -92,6 +93,8 @@ readonly class DefaultTaxCalculator implements OrderTaxCalculator
         private ?SmallBusinessRules $smallBusiness = null,
         /** Tells a territory outside the VAT area from its member state, for a margin sale's export. */
         private ?EuTerritories $territories = null,
+        /** Puts the deposit a container carries on its line; null charges none. */
+        private ?DepositSource $deposits = null,
     ) {}
 
     public function assess(TaxQuery $query): TaxAssessment
@@ -101,7 +104,7 @@ readonly class DefaultTaxCalculator implements OrderTaxCalculator
         // source has to see whether tax was charged before it can answer.
         [$query, $unmapped] = $this->classify($query);
 
-        return $this->flagUnmapped($this->applyCharges($query, $this->assessSupply($query)), $unmapped);
+        return $this->flagUnmapped($this->applyDeposits($query, $this->applyCharges($query, $this->assessSupply($query))), $unmapped);
     }
 
     /**
@@ -196,7 +199,8 @@ readonly class DefaultTaxCalculator implements OrderTaxCalculator
         // docblock says it exists to prevent.
         [$query, $unmapped] = $this->classify($order->queryFor($line));
 
-        return $this->flagUnmapped($this->assessSupply($query), $unmapped);
+        // A deposit is owed per item, so unlike a flat charge it goes on the line.
+        return $this->flagUnmapped($this->applyDeposits($query, $this->assessSupply($query)), $unmapped);
     }
 
     /**
@@ -298,6 +302,12 @@ readonly class DefaultTaxCalculator implements OrderTaxCalculator
     protected function orderCharges(TaxOrder $order, OrderAssessment $assessment): array
     {
         return $this->documentCharges?->chargesFor($order, $assessment) ?? [];
+    }
+
+    /** The deposit the supply's container carries, from the bound source; see {@see DepositSource}. */
+    private function applyDeposits(TaxQuery $query, TaxAssessment $assessment): TaxAssessment
+    {
+        return $this->deposits?->withDeposits($query, $assessment) ?? $assessment;
     }
 
     /**

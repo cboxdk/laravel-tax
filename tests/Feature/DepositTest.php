@@ -1,0 +1,175 @@
+<?php
+
+declare(strict_types=1);
+
+use Brick\Money\Money;
+use Cbox\Geo\Contracts\JurisdictionRepository;
+use Cbox\Geo\ValueObjects\CountryCode;
+use Cbox\Tax\Contracts\OrderTaxCalculator;
+use Cbox\Tax\Contracts\TaxCalculator;
+use Cbox\Tax\Enums\CustomerType;
+use Cbox\Tax\Enums\Pricing;
+use Cbox\Tax\Enums\RateLimit;
+use Cbox\Tax\Exceptions\UnresolvedTaxRule;
+use Cbox\Tax\Testing\FakeRegister;
+use Cbox\Tax\ValueObjects\DecisionFacts;
+use Cbox\Tax\ValueObjects\SellerRegistration;
+use Cbox\Tax\ValueObjects\SellerRegistrations;
+use Cbox\Tax\ValueObjects\SupplyLine;
+use Cbox\Tax\ValueObjects\TaxAssessment;
+use Cbox\Tax\ValueObjects\TaxOrder;
+use Cbox\Tax\ValueObjects\TaxQuery;
+
+/*
+ * Deposits (register schema 2.10): Danish pant, an amount per container beside the
+ * price. Filed the way the register reads the pantbekendtgørelse (BEK nr. 853 af
+ * 28/09/2026 § 3, stk. 2): four classes of container on `goods.beverages`, stated
+ * including VAT, which Denmark counts in the taxable amount.
+ */
+
+/** @param  array<string, mixed>  $extra */
+function depositRow(string $amount, array $predicate, array $extra = []): array
+{
+    return [
+        'taxType' => 'deposit', 'basis' => 'per_unit', 'percentage' => null,
+        'perUnit' => ['amount' => $amount, 'currency' => 'DKK', 'per' => 'container'],
+        'conditions' => [['kind' => 'applies_only_to', 'says' => 'class of container', 'predicate' => $predicate]],
+        'vat' => 'included_at_line_rate',
+        ...$extra,
+    ];
+}
+
+/** @param  array<string, mixed>  $extra */
+function installDanishDeposits(array $extra = []): void
+{
+    config()->set('tax.register.store', config('tax.register.store').'/deposits');
+
+    $plastic = ['fact' => 'packaging.material', 'op' => 'eq', 'value' => 'plastic', 'says' => 'Plastemballage'];
+    $small = ['fact' => 'packaging.volumeCl', 'op' => 'at_most', 'value' => '99', 'says' => 'ikke over 99 cl'];
+
+    FakeRegister::at(config('tax.register.store'))
+        ->category('goods')->category('goods.beverages', 'goods')
+        ->named('eu:DK', 'Denmark')
+        ->rate('eu:DK', '25', from: '1990-01-01')
+        ->rate('eu:DK', '0', 'standard', 'goods.beverages', from: '2026-10-15', extra: depositRow('1.50', ['all' => [$plastic, $small]], $extra))
+        ->rate('eu:DK', '0', 'standard', 'goods.beverages', from: '2026-10-15', extra: depositRow('1.00', ['all' => [['not' => $plastic], $small]], $extra))
+        ->rate('eu:DK', '0', 'standard', 'goods.beverages', from: '2026-10-15', extra: depositRow('3.00', ['fact' => 'packaging.volumeCl', 'op' => 'exceeds', 'value' => '99', 'says' => 'over 99 cl'], $extra))
+        ->install();
+}
+
+/** @param  array<string, string>  $container */
+function drink(string $net, array $container, int $quantity = 1, ?string $key = 'goods.beverages'): TaxQuery
+{
+    return new TaxQuery(
+        amount: Money::of($net, 'DKK'),
+        pricing: Pricing::Exclusive,
+        place: app(JurisdictionRepository::class)->find(new CountryCode('DK')),
+        customer: CustomerType::Consumer,
+        seller: new SellerRegistrations(new CountryCode('DK'), [new SellerRegistration(new CountryCode('DK'))]),
+        suppliedAt: new DateTimeImmutable('2026-12-01'),
+        categoryKey: $key,
+        quantity: $quantity,
+        facts: new DecisionFacts($container),
+    );
+}
+
+/** @return array{0: ?string, 1: ?string} the deposit, and the VAT inside it */
+function depositOn(TaxAssessment $assessment): array
+{
+    $charge = $assessment->charges[0] ?? null;
+
+    return [$charge === null ? null : (string) $charge->amount->getAmount(), $charge?->includedTax === null ? null : (string) $charge->includedTax->getAmount()];
+}
+
+const CAN = ['packaging.material' => 'metal', 'packaging.volumeCl' => '33', 'packaging.reuse' => 'single_use'];
+const PLASTIC = ['packaging.material' => 'plastic', 'packaging.volumeCl' => '50', 'packaging.reuse' => 'single_use'];
+
+it('puts the deposit beside the price and leaves the VAT on the drink alone', function (): void {
+    installDanishDeposits();
+
+    // Six cans at 10 kr. net: 25% on the drinks, and 6 × 1.00 kr. pant, of which 1.20
+    // is the VAT inside it (25/125). The deposit row never answers the category.
+    $assessment = app(TaxCalculator::class)->assess(drink('60.00', CAN, 6));
+
+    expect((string) $assessment->tax->getAmount())->toBe('15.00')
+        ->and(depositOn($assessment))->toBe(['6.00', '1.20'])
+        ->and($assessment->charges[0]->code)->toBe('dk_deposit')
+        ->and($assessment->charges[0]->name)->toBe('Denmark deposit')
+        ->and((string) $assessment->payable()->getAmount())->toBe('81.00')
+        ->and($assessment->limitedBy)->toBeNull();
+});
+
+it('charges each container its own class', function (array $container, string $owed): void {
+    installDanishDeposits();
+
+    expect(depositOn(app(TaxCalculator::class)->assess(drink('10.00', $container)))[0])->toBe($owed);
+})->with([
+    'a 50 cl plastic bottle' => [PLASTIC, '1.50'],
+    'a 33 cl can' => [CAN, '1.00'],
+    'a 99 cl plastic bottle, on the bound' => [['packaging.material' => 'plastic', 'packaging.volumeCl' => '99'], '1.50'],
+    'a 150 cl plastic bottle' => [['packaging.material' => 'plastic', 'packaging.volumeCl' => '150'], '3.00'],
+]);
+
+it('charges nothing and says so when the container is not stated', function (): void {
+    installDanishDeposits();
+
+    $assessment = app(TaxCalculator::class)->assess(drink('10.00', []));
+
+    expect($assessment->charges)->toBe([])
+        ->and($assessment->limitedBy)->toBe(RateLimit::DepositUnsettled)
+        ->and(RateLimit::DepositUnsettled->callerCanClose())->toBeTrue();
+});
+
+it('charges no deposit on goods that are not a beverage', function (): void {
+    installDanishDeposits();
+
+    $assessment = app(TaxCalculator::class)->assess(drink('10.00', CAN, key: 'goods'));
+
+    expect($assessment->charges)->toBe([])->and($assessment->limitedBy)->toBeNull();
+});
+
+it('puts a deposit on each line of a document, not once on the document', function (): void {
+    installDanishDeposits();
+
+    $order = new TaxOrder(
+        place: app(JurisdictionRepository::class)->find(new CountryCode('DK')),
+        customer: CustomerType::Consumer,
+        seller: new SellerRegistrations(new CountryCode('DK'), [new SellerRegistration(new CountryCode('DK'))]),
+        pricing: Pricing::Exclusive,
+        lines: [
+            new SupplyLine('cans', Money::of('60.00', 'DKK'), categoryKey: 'goods.beverages', quantity: 6, facts: new DecisionFacts(CAN)),
+            new SupplyLine('soda', Money::of('20.00', 'DKK'), categoryKey: 'goods.beverages', quantity: 2, facts: new DecisionFacts(PLASTIC)),
+        ],
+        suppliedAt: new DateTimeImmutable('2026-12-01'),
+    );
+
+    $document = app(OrderTaxCalculator::class)->assessOrder($order);
+
+    expect(depositOn($document->forLine('cans')))->toBe(['6.00', '1.20'])
+        ->and(depositOn($document->forLine('soda')))->toBe(['3.00', '0.60'])
+        ->and($document->charges)->toBe([])
+        ->and((string) $document->tax()->getAmount())->toBe('20.00')
+        ->and((string) $document->payable()->getAmount())->toBe('109.00');
+});
+
+it('pays the deposit back on a return', function (): void {
+    installDanishDeposits();
+
+    expect(depositOn(app(TaxCalculator::class)->assess(drink('-60.00', CAN, 6))))->toBe(['-6.00', '-1.20']);
+});
+
+it('charges the deposit as published and flags it where the register does not say how it is taxed', function (): void {
+    installDanishDeposits(['vat' => null]);
+
+    $assessment = app(TaxCalculator::class)->assess(drink('10.00', CAN));
+
+    expect(depositOn($assessment))->toBe(['1.00', null])
+        ->and($assessment->limitedBy)->toBe(RateLimit::DepositVatUnstated);
+});
+
+it('refuses a container two classes answer with different amounts', function (): void {
+    // Both rows say "every container": the register answers the can twice.
+    installDanishDeposits(['conditions' => []]);
+
+    app(TaxCalculator::class)->assess(drink('10.00', CAN));
+})->throws(UnresolvedTaxRule::class, 'more than one deposit');

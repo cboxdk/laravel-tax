@@ -66,6 +66,19 @@ readonly class RateResolver
     public const array SEPARATE_LEVIES = ['admissions', 'communications', 'excise', 'lodging'];
 
     /**
+     * Amounts per container, beside the price and never a percentage of it: a
+     * `deposit` (Danish pant, German Pfand), charged to the buyer and paid back on
+     * return, and a `packaging_levy`, the producer's cost carried in the price.
+     *
+     * Like a separate levy, never a category's answer. Unlike one, never read by
+     * {@see self::levies()}, which adds percentages: {@see self::deposits()} reads a
+     * deposit, and a packaging levy puts nothing on the sale.
+     *
+     * @var list<string>
+     */
+    public const array PER_CONTAINER = ['deposit', 'packaging_levy'];
+
+    /**
      * @param  list<array<string, mixed>>  $rates
      * @return array{rate: array<string, mixed>, inferred: bool, ambiguous: bool, narrowed: bool, by?: ?string, unsettled?: list<UnsettledCondition>}|null
      */
@@ -146,13 +159,51 @@ readonly class RateResolver
     }
 
     /**
-     * Whether a row is of a separate levy rather than of the jurisdiction's own tax.
+     * The deposit rows in force that name a category on the ladder, with their verdict
+     * on the facts: those that apply, and the conditions nobody's facts settle.
+     *
+     * NO LADDER CLIMB AND NO FALLBACK. Each row is a class of container (Denmark files
+     * four), and the conditions decide which one a container is in; the classes are
+     * filed to partition the containers, so more than one applying is the caller's to
+     * refuse, not a rung to pick from.
+     *
+     * @param  list<array<string, mixed>>  $rates
+     * @return array{applies: list<array<string, mixed>>, unsettled: list<UnsettledCondition>}
+     */
+    public function deposits(array $rates, string $category, ?string $commodityCode, ?DateTimeImmutable $at = null, ?DecisionFacts $facts = null): array
+    {
+        $on = ($at ?? new DateTimeImmutable('today'))->format('Y-m-d');
+        $facts = RateConditions::withCommodityCode($facts ?? new DecisionFacts, $commodityCode);
+        $ladder = CategoryMap::ladder($category);
+        $applies = [];
+        $unsettled = [];
+
+        foreach ($this->live($rates, $on, 'deposit') as $rate) {
+            if (! in_array($rate['category'] ?? null, $ladder, true)) {
+                continue;
+            }
+
+            $verdict = RateConditions::verdict($rate, $facts);
+
+            if ($verdict['status'] === RateConditions::APPLIES) {
+                $applies[] = $rate;
+            } elseif ($verdict['status'] === RateConditions::UNSETTLED) {
+                array_push($unsettled, ...$verdict['unsettled']);
+            }
+        }
+
+        return ['applies' => $applies, 'unsettled' => $unsettled];
+    }
+
+    /**
+     * Whether a row is of a separate levy or a per-container amount rather than of the
+     * jurisdiction's own tax.
      *
      * @param  array<string, mixed>  $rate
      */
     public static function isSeparateLevy(array $rate): bool
     {
-        return in_array($rate['taxType'] ?? null, self::SEPARATE_LEVIES, true);
+        return in_array($rate['taxType'] ?? null, [...self::SEPARATE_LEVIES, ...self::PER_CONTAINER], true);
     }
 
     /**

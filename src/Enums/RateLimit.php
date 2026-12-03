@@ -235,6 +235,29 @@ enum RateLimit: string
      */
     case MarginPerPeriod = 'margin_per_period';
 
+    /**
+     * A deposit on the container may be owed (Danish pant, German Pfand) and turns on a
+     * fact nobody stated: the container's material, volume or reuse, or the beverage's
+     * tariff code. None is charged rather than the wrong one.
+     */
+    case DepositUnsettled = 'deposit_unsettled';
+
+    /**
+     * The register files a deposit on this container that the engine does not put on
+     * this sale: the seller charges no tax here (reverse charge, export, a supply
+     * outside the scope), or the deposit is stated in another currency than the price.
+     * Whether the deposit is owed on such a sale is not read yet.
+     */
+    case DepositUnpriced = 'deposit_unpriced';
+
+    /**
+     * The deposit is charged as the register publishes it, and the register does not
+     * say whether the member state counts it in the taxable amount (VAT Directive art.
+     * 92: Denmark and Germany do, Austria and Poland do not). The VAT inside it is not
+     * split out on the charge.
+     */
+    case DepositVatUnstated = 'deposit_vat_unstated';
+
     /** The one step that turns this into an exact answer. */
     public function remedy(): string
     {
@@ -299,6 +322,15 @@ enum RateLimit: string
             self::MarginPerPeriod => 'Nothing to send: under the per-period method the tax is computed on the '
                 .'return, from the period\'s sales and purchases. For a figure per sale, elect the individual method '
                 .'for the item, where the state lets the dealer choose.',
+            self::DepositUnsettled => 'State the container on the query\'s `facts` — `packaging.material`, '
+                .'`packaging.volumeCl` and `packaging.reuse` — and the beverage\'s commodity code, so the deposit '
+                .'the place files can decide.',
+            self::DepositUnpriced => 'Charge the deposit yourself where it is owed on this sale: the register files '
+                .'it (a `deposit` row on TaxRegister::rateRecords()), and the engine does not decide it for a sale '
+                .'on which the seller charges no tax, or in another currency.',
+            self::DepositVatUnstated => 'Nothing you can do in your application: the register does not yet say how '
+                .'the place taxes a deposit. The deposit is charged as published; book the VAT inside it by hand '
+                .'until the register states it.',
             self::BracketSchedule => 'Price tax-exclusive where you can: the published table is then applied to '
                 .'the sale exactly. A tax-inclusive price, or a local share stacked on the state\'s table, is '
                 .'priced at the table\'s per-dollar rate — right for a price, within a cent for a return.',
@@ -318,6 +350,6 @@ enum RateLimit: string
         // ConditionsUnevaluated is closable now that conditions are read: a commodity
         // code or a fact settles every typed one. The few published only as prose are
         // not, and CatalogueAudit says which per product — an enum cannot.
-        return in_array($this, [self::HeadingAmbiguous, self::ItemUnmapped, self::ClassificationInferred, self::PerformanceLocationAssumed, self::TerritoryUnplaced, self::ConditionsUnevaluated, self::PostcodeSpansLocalities, self::DistrictNeedsPoint, self::AttributionUnsettled, self::PurchaserExemptionUnsettled, self::ExemptionCertificateMissing], true);
+        return in_array($this, [self::HeadingAmbiguous, self::ItemUnmapped, self::ClassificationInferred, self::PerformanceLocationAssumed, self::TerritoryUnplaced, self::ConditionsUnevaluated, self::PostcodeSpansLocalities, self::DistrictNeedsPoint, self::AttributionUnsettled, self::PurchaserExemptionUnsettled, self::ExemptionCertificateMissing, self::DepositUnsettled], true);
     }
 }

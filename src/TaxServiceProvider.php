@@ -12,6 +12,7 @@ use Cbox\Tax\Charges\NoOrderFlatCharges;
 use Cbox\Tax\Contracts\AddressGeocoder;
 use Cbox\Tax\Contracts\AttributionRules;
 use Cbox\Tax\Contracts\DeliveryRules;
+use Cbox\Tax\Contracts\DepositSource;
 use Cbox\Tax\Contracts\EuTerritories;
 use Cbox\Tax\Contracts\ExchangeRates;
 use Cbox\Tax\Contracts\FlatChargeSource;
@@ -53,6 +54,7 @@ use Cbox\Tax\Register\Sources\InstalledRegister;
 use Cbox\Tax\Register\Sources\RegisterAttribution;
 use Cbox\Tax\Register\Sources\RegisterBoundaries;
 use Cbox\Tax\Register\Sources\RegisterDelivery;
+use Cbox\Tax\Register\Sources\RegisterDeposits;
 use Cbox\Tax\Register\Sources\RegisterMarginSchemes;
 use Cbox\Tax\Register\Sources\RegisterMarketplaceRules;
 use Cbox\Tax\Register\Sources\RegisterNexus;
@@ -199,6 +201,7 @@ class TaxServiceProvider extends ServiceProvider
 
         $this->app->singleton(FlatChargeSource::class, static fn (): FlatChargeSource => new NoFlatCharges);
         $this->app->singleton(OrderFlatChargeSource::class, static fn (): OrderFlatChargeSource => new NoOrderFlatCharges);
+        $this->app->singleton(DepositSource::class, static fn (Application $app): DepositSource => new RegisterDeposits($app->make(RegisterData::class)));
 
         $this->app->singleton(TaxCalculator::class, static fn (Application $app): DefaultTaxCalculator => new DefaultTaxCalculator(
             $app->make(RegimeRegistry::class),
@@ -213,6 +216,7 @@ class TaxServiceProvider extends ServiceProvider
             $app->make(MarginSchemes::class),
             $app->make(SmallBusinessRules::class),
             $app->make(EuTerritories::class),
+            $app->make(DepositSource::class),
         ));
 
         $this->app->singleton(MarginSchemes::class, static fn (Application $app): MarginSchemes => new RegisterMarginSchemes($app->make(RegisterData::class)));

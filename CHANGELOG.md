@@ -7,6 +7,27 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+### Added
+
+- **Deposits** (register schema 2.10, now reviewed). The register's `deposit` rows —
+  Danish pant, one row per class of container with an amount per container — go on
+  the supply as a `FlatCharge` (`dk_deposit`), the amount times the quantity, on a
+  single supply and on each line of a document. A return pays it back. The container
+  is decided by the facts `packaging.material`, `packaging.volumeCl` and
+  `packaging.reuse`, and the beverage's commodity code.
+- `FlatCharge::$includedTax`: the VAT inside a deposit the place counts in the taxable
+  amount at the line's rate (`vat: included_at_line_rate` on the row).
+- Contract `DepositSource`, bound to `RegisterDeposits`.
+- Limits `DepositUnsettled` (the container is not stated; nothing is charged),
+  `DepositUnpriced` (a sale on which the seller charges no tax, or in another
+  currency; nothing is charged) and `DepositVatUnstated` (charged as published, the
+  VAT inside it not stated).
+
+### Changed
+
+- A `deposit` or `packaging_levy` row is never a category's answer, and never read as
+  a percentage levy.
+
 ## [0.23.1] - 2026-11-27
 
 ### Fixed
