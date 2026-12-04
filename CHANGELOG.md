@@ -17,6 +17,10 @@ minor bumps may carry additive features; patches are fixes and docs).
   `packaging.reuse`, and the beverage's commodity code.
 - `FlatCharge::$includedTax`: the VAT inside a deposit the place counts in the taxable
   amount at the line's rate (`vat: included_at_line_rate` on the row).
+- `vat: included_at_fixed_rate` with `vatPercentage` on a deposit row: the VAT inside the
+  deposit at the row's own rate, whatever the line's (Finland's AVL 85 b §: 25,5 %);
+  stated only on a sale at the standard treatment. A fixed rate without a percentage is
+  flagged `DepositVatUnstated`.
 - Contract `DepositSource`, bound to `RegisterDeposits`.
 - Limits `DepositUnsettled` (the container is not stated; nothing is charged),
   `DepositUnpriced` (a sale on which the seller charges no tax, or in another
