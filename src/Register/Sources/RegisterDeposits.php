@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cbox\Tax\Register\Sources;
 
+use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Brick\Money\Money;
 use Cbox\Tax\Contracts\DepositSource;
@@ -36,8 +37,11 @@ use Cbox\Tax\ValueObjects\TaxQuery;
  *   nothing and flagged ({@see RateLimit::DepositUnpriced}): whether the deposit is
  *   owed there is not read yet;
  * - the VAT inside the deposit is stated only where the row says the place counts it
- *   in the taxable amount at the line's rate (`vat: included_at_line_rate`); a row
- *   that does not say is charged as published and flagged
+ *   in the taxable amount: at the line's rate (`vat: included_at_line_rate`), or at a
+ *   rate of its own whatever the goods' rate (`vat: included_at_fixed_rate` with
+ *   `vatPercentage`; Finland's 25,5 % on refundable containers), the latter only on a
+ *   sale taxed at the standard treatment. A row that does not say, or names a fixed
+ *   rate without a percentage, is charged as published and flagged
  *   ({@see RateLimit::DepositVatUnstated}).
  */
 readonly class RegisterDeposits implements DepositSource
@@ -113,6 +117,18 @@ readonly class RegisterDeposits implements DepositSource
             $included = $percentage === null || $percentage->isZero()
                 ? Money::zero($currency)
                 : $charge->multipliedBy($percentage)->dividedBy($percentage->plus(100), RoundingMode::HalfUp);
+        }
+
+        if ($vat === 'included_at_fixed_rate') {
+            $own = Shape::text($applies[0]['vatPercentage'] ?? null);
+
+            if (! is_numeric($own)) {
+                $vat = null;
+            } else {
+                $included = $assessment->treatment === TaxTreatment::Standard
+                    ? $charge->multipliedBy($own)->dividedBy(BigDecimal::of($own)->plus(100), RoundingMode::HalfUp)
+                    : Money::zero($currency);
+            }
         }
 
         $assessment = $assessment->with(charges: [...$assessment->charges, new FlatCharge(

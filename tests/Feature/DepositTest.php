@@ -173,6 +173,27 @@ it('puts a deposit on each line of a document, not once on the document', functi
         ->and((string) $document->payable()->getAmount())->toBe('109.00');
 });
 
+it('states the VAT inside a deposit at the row\'s own rate, not the line\'s', function (): void {
+    // Finland's AVL 85 b § shape: 25,5 % on the container beside a line taxed at 25 %.
+    // 6 × 1.00 = 6.00, of which 6 × 25.5/125.5 = 1.2191… is VAT; the line's rate would give 1.20.
+    installDanishDeposits(['vat' => 'included_at_fixed_rate', 'vatPercentage' => '25.5']);
+
+    $assessment = app(TaxCalculator::class)->assess(drink('60.00', CAN, 6));
+
+    expect(depositOn($assessment))->toBe(['6.00', '1.22'])
+        ->and((string) $assessment->tax->getAmount())->toBe('15.00')
+        ->and($assessment->limitedBy)->toBeNull();
+});
+
+it('flags a fixed-rate deposit whose row names no percentage', function (): void {
+    installDanishDeposits(['vat' => 'included_at_fixed_rate']);
+
+    $assessment = app(TaxCalculator::class)->assess(drink('10.00', CAN));
+
+    expect(depositOn($assessment))->toBe(['1.00', null])
+        ->and($assessment->limitedBy)->toBe(RateLimit::DepositVatUnstated);
+});
+
 it('pays the deposit back on a return', function (): void {
     installDanishDeposits();
 
