@@ -7,6 +7,8 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-05
+
 ### Added
 
 - **Deposits** (register schema 2.10, now reviewed). The register's `deposit` rows —
