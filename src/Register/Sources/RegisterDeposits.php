@@ -40,14 +40,23 @@ use Cbox\Tax\ValueObjects\TaxQuery;
  *   in the taxable amount: at the line's rate (`vat: included_at_line_rate`), or at a
  *   rate of its own whatever the goods' rate (`vat: included_at_fixed_rate` with
  *   `vatPercentage`; Finland's 25,5 % on refundable containers), the latter only on a
- *   sale taxed at the standard treatment. A row that does not say, or names a fixed
- *   rate without a percentage, is charged as published and flagged
+ *   sale taxed at the standard treatment; or where the row states the amount BEFORE
+ *   VAT (`vat: in_base_at_line_rate`), the line's VAT is added on top and the charge
+ *   is that sum. A row that does not say, names a fixed rate without a percentage, or
+ *   names a treatment this package does not know, is charged as published and flagged
  *   ({@see RateLimit::DepositVatUnstated}).
+ *
+ * A `packaging_levy` row puts nothing on the sale whatever its `vat` says: the
+ * producer's levy is already in the price, so the line's VAT already falls on it
+ * (`in_base_at_line_rate`: Belgium's verpakkingsheffing, Denmark's emballageafgift).
  */
 readonly class RegisterDeposits implements DepositSource
 {
     /** The outcomes on which the seller charges the place's tax, and so its deposit. */
     private const array CHARGED = [TaxTreatment::Standard, TaxTreatment::ZeroRated, TaxTreatment::Exempt];
+
+    /** The `vat` values this package reads on a deposit row (register schema 2.10). */
+    private const array VAT_TREATMENTS = ['included_at_line_rate', 'outside_scope', 'included_at_fixed_rate', 'in_base_at_line_rate'];
 
     public function __construct(
         private RegisterData $dataset,
@@ -119,6 +128,14 @@ readonly class RegisterDeposits implements DepositSource
                 : $charge->multipliedBy($percentage)->dividedBy($percentage->plus(100), RoundingMode::HalfUp);
         }
 
+        if ($vat === 'in_base_at_line_rate') {
+            $percentage = $assessment->rate?->effectivePercentage();
+            $included = $percentage === null || $percentage->isZero()
+                ? Money::zero($currency)
+                : $charge->multipliedBy($percentage)->dividedBy(100, RoundingMode::HalfUp);
+            $charge = $charge->plus($included);
+        }
+
         if ($vat === 'included_at_fixed_rate') {
             $own = Shape::text($applies[0]['vatPercentage'] ?? null);
 
@@ -140,7 +157,7 @@ readonly class RegisterDeposits implements DepositSource
             $included,
         )]);
 
-        return $vat === null ? $this->flag($assessment, RateLimit::DepositVatUnstated) : $assessment;
+        return in_array($vat, self::VAT_TREATMENTS, true) ? $assessment : $this->flag($assessment, RateLimit::DepositVatUnstated);
     }
 
     /** Flag the assessment, without hiding a limit it already carries. */
