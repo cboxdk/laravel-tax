@@ -7,6 +7,8 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-05
+
 ### Added
 
 - `vat: in_base_at_line_rate` (register schema 2.10): the place counts the charge in
