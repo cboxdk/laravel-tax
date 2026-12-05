@@ -7,6 +7,19 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+### Added
+
+- `vat: in_base_at_line_rate` (register schema 2.10): the place counts the charge in
+  the taxable amount and states it before VAT, so the line's VAT is added on top.
+  The register files it on Belgium's and Denmark's packaging levies (WBTW art. 26,
+  momsloven § 27, stk. 2, nr. 1), which stay in the price and add nothing to the sale;
+  on a deposit row, 6 × 1,00 kr. at 25 % is charged as 7,50 with 1,50 VAT.
+
+### Changed
+
+- A deposit row whose `vat` names a treatment this package does not know is flagged
+  `DepositVatUnstated` instead of being charged as if it held no VAT.
+
 ## [0.23.2] - 2026-12-05
 
 ### Added

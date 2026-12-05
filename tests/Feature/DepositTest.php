@@ -194,6 +194,28 @@ it('flags a fixed-rate deposit whose row names no percentage', function (): void
         ->and($assessment->limitedBy)->toBe(RateLimit::DepositVatUnstated);
 });
 
+it('adds the line\'s VAT to a deposit the row states before VAT', function (): void {
+    // in_base_at_line_rate: 6 × 1.00 kr. before VAT, 25 % on top = 7.50, of which 1.50 is VAT.
+    // Read as included_at_line_rate it would be 6.00 with 1.20 inside.
+    installDanishDeposits(['vat' => 'in_base_at_line_rate']);
+
+    $assessment = app(TaxCalculator::class)->assess(drink('60.00', CAN, 6));
+
+    expect(depositOn($assessment))->toBe(['7.50', '1.50'])
+        ->and((string) $assessment->tax->getAmount())->toBe('15.00')
+        ->and($assessment->limitedBy)->toBeNull()
+        ->and(depositOn(app(TaxCalculator::class)->assess(drink('-60.00', CAN, 6))))->toBe(['-7.50', '-1.50']);
+});
+
+it('flags a deposit whose row names a VAT treatment this package does not know', function (): void {
+    installDanishDeposits(['vat' => 'included_somehow']);
+
+    $assessment = app(TaxCalculator::class)->assess(drink('10.00', CAN));
+
+    expect(depositOn($assessment))->toBe(['1.00', null])
+        ->and($assessment->limitedBy)->toBe(RateLimit::DepositVatUnstated);
+});
+
 it('pays the deposit back on a return', function (): void {
     installDanishDeposits();
 
