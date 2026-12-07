@@ -237,3 +237,90 @@ it('refuses a container two classes answer with different amounts', function ():
 
     app(TaxCalculator::class)->assess(drink('10.00', CAN));
 })->throws(UnresolvedTaxRule::class, 'more than one deposit');
+
+/*
+ * Register schema 2.11: the other charges filed per item on all goods. Every one of
+ * them names `goods`, so read as the place's own tax any of them would be its VAT
+ * rate on everything; they are read only for the item they name.
+ */
+function installSaleCharges(): void
+{
+    config()->set('tax.register.store', config('tax.register.store').'/sale-charges');
+
+    $bag = ['fact' => 'packaging.isCarrierBag', 'op' => 'eq', 'value' => true, 'says' => 'carrier bag'];
+    $battery = ['fact' => 'product.isSliBattery', 'op' => 'eq', 'value' => true, 'says' => 'car battery'];
+    $perItem = static fn (string $type, string $amount, array $predicate, ?string $vat): array => [
+        'taxType' => $type, 'basis' => 'per_unit', 'percentage' => null,
+        'perUnit' => ['amount' => $amount, 'currency' => 'DKK', 'per' => 'item'],
+        'conditions' => [['kind' => 'applies_only_to', 'says' => $type, 'predicate' => $predicate]],
+        'vat' => $vat,
+    ];
+
+    FakeRegister::at(config('tax.register.store'))
+        ->category('goods')->category('goods.beverages', 'goods')
+        ->named('eu:DK', 'Denmark')
+        ->rate('eu:DK', '25', from: '1990-01-01')
+        ->rate('eu:DK', '0', 'standard', 'goods', from: '2021-01-01', extra: $perItem('minimum_price', '4.00', $bag, null))
+        ->rate('eu:DK', '0', 'standard', 'goods', from: '2021-01-01', extra: $perItem('carrier_bag_levy', '0.20', $bag, 'outside_scope'))
+        ->rate('eu:DK', '10', 'standard', 'goods', from: '2008-01-01', extra: [
+            'taxType' => 'deposit', 'basis' => 'percentage', 'perUnit' => null,
+            'conditions' => [
+                ['kind' => 'applies_only_to', 'says' => 'car battery', 'predicate' => $battery],
+                ['kind' => 'excludes', 'says' => 'old battery handed in', 'predicate' => ['not' => ['fact' => 'evidence.oldBatteryReturnedAtPurchase', 'op' => 'eq', 'value' => true, 'says' => 'old battery handed in']]],
+                ['kind' => 'recipient_is', 'says' => 'final consumer', 'predicate' => ['not' => ['fact' => 'sale.buyerIsAnEntrepreneur', 'op' => 'eq', 'value' => true, 'says' => 'final consumer']]],
+            ],
+            'vat' => null,
+        ])
+        ->install();
+}
+
+it('leaves every other item alone: a levy or a floor filed on all goods is not their VAT rate', function (): void {
+    installSaleCharges();
+
+    // A plain item states none of the facts: it is not a bag and not a battery, so it is
+    // charged 25 % and nothing else, and nothing is flagged as undecided.
+    $assessment = app(TaxCalculator::class)->assess(drink('100.00', [], key: 'goods'));
+
+    expect((string) $assessment->tax->getAmount())->toBe('25.00')
+        ->and($assessment->charges)->toBe([])
+        ->and($assessment->limitedBy)->toBeNull();
+});
+
+it('puts a carrier bag levy on each bag, and never the minimum price', function (): void {
+    installSaleCharges();
+
+    $assessment = app(TaxCalculator::class)->assess(drink('8.00', ['packaging.isCarrierBag' => true], 2, 'goods'));
+
+    expect((string) $assessment->tax->getAmount())->toBe('2.00')
+        ->and($assessment->charges)->toHaveCount(1)
+        ->and($assessment->charges[0]->code)->toBe('dk_carrier_bag_levy')
+        ->and($assessment->charges[0]->name)->toBe('Denmark carrier bag levy')
+        ->and(depositOn($assessment))->toBe(['0.40', null])
+        ->and($assessment->limitedBy)->toBeNull();
+});
+
+it('charges a deposit stated as a share of the price on the price as charged, to a consumer only', function (): void {
+    installSaleCharges();
+    $battery = ['product.isSliBattery' => true];
+
+    // 10 % of 1,000.00 net + 250.00 VAT = 125.00; the row states no VAT treatment.
+    $consumer = app(TaxCalculator::class)->assess(drink('1000.00', $battery, key: 'goods'));
+    $handedIn = app(TaxCalculator::class)->assess(drink('1000.00', [...$battery, 'evidence.oldBatteryReturnedAtPurchase' => true], key: 'goods'));
+    $business = app(TaxCalculator::class)->assess(new TaxQuery(
+        amount: Money::of('1000.00', 'DKK'),
+        pricing: Pricing::Exclusive,
+        place: app(JurisdictionRepository::class)->find(new CountryCode('DK')),
+        customer: CustomerType::Business,
+        seller: new SellerRegistrations(new CountryCode('DK'), [new SellerRegistration(new CountryCode('DK'))]),
+        suppliedAt: new DateTimeImmutable('2026-12-01'),
+        categoryKey: 'goods',
+        facts: new DecisionFacts($battery),
+    ));
+
+    expect(depositOn($consumer))->toBe(['125.00', null])
+        ->and($consumer->charges[0]->code)->toBe('dk_deposit')
+        ->and($consumer->limitedBy)->toBe(RateLimit::DepositVatUnstated)
+        ->and((string) $consumer->tax->getAmount())->toBe('250.00')
+        ->and($handedIn->charges)->toBe([])
+        ->and($business->charges)->toBe([]);
+});

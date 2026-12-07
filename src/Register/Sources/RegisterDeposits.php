@@ -9,6 +9,7 @@ use Brick\Math\RoundingMode;
 use Brick\Money\Money;
 use Cbox\Tax\Contracts\DepositSource;
 use Cbox\Tax\Contracts\RegisterData;
+use Cbox\Tax\Enums\CustomerType;
 use Cbox\Tax\Enums\JurisdictionLevel;
 use Cbox\Tax\Enums\RateLimit;
 use Cbox\Tax\Enums\TaxTreatment;
@@ -16,6 +17,7 @@ use Cbox\Tax\Exceptions\UnresolvedTaxRule;
 use Cbox\Tax\Register\Reader\CategoryMap;
 use Cbox\Tax\Register\Reader\RateResolver;
 use Cbox\Tax\Register\Reader\Shape;
+use Cbox\Tax\ValueObjects\DecisionFacts;
 use Cbox\Tax\ValueObjects\FlatCharge;
 use Cbox\Tax\ValueObjects\TaxAssessment;
 use Cbox\Tax\ValueObjects\TaxQuery;
@@ -49,11 +51,26 @@ use Cbox\Tax\ValueObjects\TaxQuery;
  * A `packaging_levy` row puts nothing on the sale whatever its `vat` says: the
  * producer's levy is already in the price, so the line's VAT already falls on it
  * (`in_base_at_line_rate`: Belgium's verpakkingsheffing, Denmark's emballageafgift).
+ * Nor does a `minimum_price` row (Denmark's 4 kr. a carrier bag, Bulgaria's floor on
+ * single-use plastic): it is the least the seller may ask, never a charge.
+ *
+ * The same reading puts a `carrier_bag_levy` (Ireland's 0,22 EUR a plastic bag) and a
+ * `single_use_plastic_levy` (Poland's opłata on cups and food containers) on the line,
+ * each its own charge (`ie_carrier_bag_levy`, `pl_single_use_plastic_levy`). A deposit
+ * stated as a percentage of the item's price (Romania's 10 % on car batteries) is that
+ * share of the line's gross.
  */
 readonly class RegisterDeposits implements DepositSource
 {
     /** The outcomes on which the seller charges the place's tax, and so its deposit. */
     private const array CHARGED = [TaxTreatment::Standard, TaxTreatment::ZeroRated, TaxTreatment::Exempt];
+
+    /**
+     * The row types charged to the buyer per item, and what an invoice calls them
+     * (register schema 2.11). A `packaging_levy` and a `minimum_price` are not here:
+     * neither adds anything to the sale.
+     */
+    private const array CHARGED_TYPES = ['deposit' => 'deposit', 'carrier_bag_levy' => 'carrier bag levy', 'single_use_plastic_levy' => 'single-use plastic levy'];
 
     /** The `vat` values this package reads on a deposit row (register schema 2.10). */
     private const array VAT_TREATMENTS = ['included_at_line_rate', 'outside_scope', 'included_at_fixed_rate', 'in_base_at_line_rate'];
@@ -69,11 +86,31 @@ readonly class RegisterDeposits implements DepositSource
             return $assessment;
         }
 
-        $key = $query->categoryKey ?? CategoryMap::keyFor($query->category);
         // Evidence nobody stated is evidence not held, as for an exemption certificate:
         // a German deposit is spared only on the buyer's export declaration (VerpackDG
-        // § 46 Abs. 4 Nr. 1), and a sale that does not mention one owes it.
-        $facts = $query->establishedFacts()->withDefault('evidence.containersNotForFinalConsumersInTheState', false);
+        // § 46 Abs. 4 Nr. 1), a battery deposit only when the old battery is handed in.
+        // And an item is a carrier bag, a car battery or a single-use plastic item only
+        // when the caller says so: those rows file on all goods, and reading every other
+        // line as undecided would flag every sale in the place.
+        $facts = $query->establishedFacts()
+            ->withDefault('evidence.containersNotForFinalConsumersInTheState', false)
+            ->withDefault('evidence.oldBatteryReturnedAtPurchase', false)
+            ->withDefault('sale.buyerIsAnEntrepreneur', $query->customer === CustomerType::Business)
+            ->withDefault('packaging.isCarrierBag', false)
+            ->withDefault('packaging.isSingleUsePlastic', false)
+            ->withDefault('product.isSliBattery', false);
+
+        foreach (self::CHARGED_TYPES as $type => $label) {
+            $assessment = $this->charge($query, $assessment, $facts, $type, $label);
+        }
+
+        return $assessment;
+    }
+
+    /** One type's charge on the supply, beside the ones already on it. */
+    private function charge(TaxQuery $query, TaxAssessment $assessment, DecisionFacts $facts, string $type, string $label): TaxAssessment
+    {
+        $key = $query->categoryKey ?? CategoryMap::keyFor($query->category);
         $applies = [];
         $unsettled = false;
         $code = null;
@@ -83,7 +120,7 @@ readonly class RegisterDeposits implements DepositSource
                 continue;
             }
 
-            $read = $this->resolver->deposits($this->dataset->ratesFor($candidate), $key, $query->commodityCode, $query->on(), $facts);
+            $read = $this->resolver->deposits($this->dataset->ratesFor($candidate), $key, $query->commodityCode, $query->on(), $facts, $type);
 
             if ($read['applies'] !== []) {
                 $applies = [...$applies, ...$read['applies']];
@@ -99,24 +136,38 @@ readonly class RegisterDeposits implements DepositSource
 
         $amounts = array_values(array_unique(array_map(static function (array $rate): string {
             $unit = Shape::map($rate['perUnit'] ?? null);
+            $percentage = Shape::text($rate['percentage'] ?? null);
 
-            return (Shape::text($unit['amount'] ?? null) ?? '').' '.(Shape::text($unit['currency'] ?? null) ?? '');
+            return $unit === [] && is_numeric($percentage)
+                ? $percentage.' %'
+                : (Shape::text($unit['amount'] ?? null) ?? '').' '.(Shape::text($unit['currency'] ?? null) ?? '');
         }, $applies)));
 
         if (count($amounts) > 1) {
             throw new UnresolvedTaxRule(sprintf(
-                'The register files more than one deposit for this container (%s); no deposit is charged rather than either.',
+                'The register files more than one %s for this item (%s); none is charged rather than either.',
+                strtolower($label),
                 implode(', ', $amounts),
             ));
         }
 
         [$amount, $currency] = explode(' ', $amounts[0]);
 
-        if (! is_numeric($amount) || $currency !== $query->amount->getCurrency()->getCurrencyCode() || ! in_array($assessment->treatment, self::CHARGED, true)) {
+        if (! in_array($assessment->treatment, self::CHARGED, true)) {
             return $this->flag($assessment, RateLimit::DepositUnpriced);
         }
 
-        $charge = Money::of($amount, $currency)->multipliedBy($query->quantity);
+        if ($currency === '%') {
+            // A share of the item's own sale price (Romania's depozit on car batteries:
+            // 10 % of the price the final consumer pays), on the price as charged.
+            $currency = $assessment->gross->getCurrency()->getCurrencyCode();
+            $charge = $assessment->gross->abs()->multipliedBy(BigDecimal::of($amount)->dividedBy(100, 10), RoundingMode::HalfUp);
+        } elseif (! is_numeric($amount) || $currency !== $query->amount->getCurrency()->getCurrencyCode()) {
+            return $this->flag($assessment, RateLimit::DepositUnpriced);
+        } else {
+            $charge = Money::of($amount, $currency)->multipliedBy($query->quantity);
+        }
+
         $charge = $query->amount->isNegative() ? $charge->negated() : $charge;
         $vat = Shape::text($applies[0]['vat'] ?? null);
         $included = null;
@@ -149,8 +200,8 @@ readonly class RegisterDeposits implements DepositSource
         }
 
         $assessment = $assessment->with(charges: [...$assessment->charges, new FlatCharge(
-            strtolower($assessment->placeOfSupply->country->value).'_deposit',
-            (Shape::text(Shape::map($this->dataset->jurisdiction((string) $code))['name'] ?? null) ?? (string) $code).' deposit',
+            strtolower($assessment->placeOfSupply->country->value).'_'.$type,
+            (Shape::text(Shape::map($this->dataset->jurisdiction((string) $code))['name'] ?? null) ?? (string) $code).' '.$label,
             $charge,
             JurisdictionLevel::Country,
             true,
