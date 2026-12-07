@@ -66,17 +66,22 @@ readonly class RateResolver
     public const array SEPARATE_LEVIES = ['admissions', 'communications', 'excise', 'lodging'];
 
     /**
-     * Amounts per container, beside the price and never a percentage of it: a
-     * `deposit` (Danish pant, German Pfand), charged to the buyer and paid back on
-     * return, and a `packaging_levy`, the producer's cost carried in the price.
+     * Amounts per item, beside the price: a `deposit` (Danish pant, German Pfand),
+     * charged to the buyer and paid back on return; a `carrier_bag_levy` (Ireland's
+     * plastic bag levy) and a `single_use_plastic_levy` (Poland's opłata on cups),
+     * charged to the buyer on each item; a `packaging_levy`, the producer's cost
+     * carried in the price; and a `minimum_price` (Denmark's 4 kr. a carrier bag), the
+     * least the seller may ask, which is never a charge.
      *
-     * Like a separate levy, never a category's answer. Unlike one, never read by
-     * {@see self::levies()}, which adds percentages: {@see self::deposits()} reads a
-     * deposit, and a packaging levy puts nothing on the sale.
+     * Like a separate levy, never a category's answer: these rows file on `goods` and
+     * gate on what the item is, and read as the place's own tax they would be its VAT
+     * rate on everything. Unlike one, never read by {@see self::levies()}, which adds
+     * percentages: {@see self::deposits()} reads the charged ones, and a packaging levy
+     * or a minimum price puts nothing on the sale.
      *
      * @var list<string>
      */
-    public const array PER_CONTAINER = ['deposit', 'packaging_levy'];
+    public const array PER_CONTAINER = ['deposit', 'packaging_levy', 'carrier_bag_levy', 'single_use_plastic_levy', 'minimum_price'];
 
     /**
      * @param  list<array<string, mixed>>  $rates
@@ -159,8 +164,10 @@ readonly class RateResolver
     }
 
     /**
-     * The deposit rows in force that name a category on the ladder, with their verdict
-     * on the facts: those that apply, and the conditions nobody's facts settle.
+     * The rows of a per-item type in force (`deposit` unless `$type` names another:
+     * `carrier_bag_levy`, `single_use_plastic_levy`) that name a category on the
+     * ladder, with their verdict on the facts: those that apply, and the conditions
+     * nobody's facts settle.
      *
      * NO LADDER CLIMB AND NO FALLBACK. Each row is a class of container (Denmark files
      * four), and the conditions decide which one a container is in; the classes are
@@ -170,7 +177,7 @@ readonly class RateResolver
      * @param  list<array<string, mixed>>  $rates
      * @return array{applies: list<array<string, mixed>>, unsettled: list<UnsettledCondition>}
      */
-    public function deposits(array $rates, string $category, ?string $commodityCode, ?DateTimeImmutable $at = null, ?DecisionFacts $facts = null): array
+    public function deposits(array $rates, string $category, ?string $commodityCode, ?DateTimeImmutable $at = null, ?DecisionFacts $facts = null, string $type = 'deposit'): array
     {
         $on = ($at ?? new DateTimeImmutable('today'))->format('Y-m-d');
         $facts = RateConditions::withCommodityCode($facts ?? new DecisionFacts, $commodityCode);
@@ -178,7 +185,7 @@ readonly class RateResolver
         $applies = [];
         $unsettled = [];
 
-        foreach ($this->live($rates, $on, 'deposit') as $rate) {
+        foreach ($this->live($rates, $on, $type) as $rate) {
             if (! in_array($rate['category'] ?? null, $ladder, true)) {
                 continue;
             }

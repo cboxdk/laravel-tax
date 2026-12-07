@@ -34,7 +34,7 @@ class RegisterCompatibility
      *
      * @var array<int, int>
      */
-    private const array LAST_REVIEWED_MINOR = [1 => 34, 2 => 10];
+    private const array LAST_REVIEWED_MINOR = [1 => 34, 2 => 11];
 
     /**
      * Payload fields this reader interprets, per rule kind it consumes.

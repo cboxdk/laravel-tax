@@ -7,6 +7,29 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-07
+
+### Added
+
+- Register schema 2.11 reviewed. A `carrier_bag_levy` row (Ireland's plastic bag levy)
+  and a `single_use_plastic_levy` row (Poland's opłata on cups and food containers) go
+  on the line as their own `FlatCharge` (`ie_carrier_bag_levy`,
+  `pl_single_use_plastic_levy`), read like a deposit: per item, conditions first, VAT as
+  the row's `vat` says.
+- A `deposit` row stated as a percentage and no `perUnit` (Romania's 10 % on car
+  batteries) is that share of the line's gross.
+- Facts a sale does not state default for these reads: `packaging.isCarrierBag`,
+  `packaging.isSingleUsePlastic`, `product.isSliBattery` and
+  `evidence.oldBatteryReturnedAtPurchase` to false, `sale.buyerIsAnEntrepreneur` to
+  whether the customer is a business.
+
+### Fixed
+
+- A `minimum_price`, `carrier_bag_levy` or `single_use_plastic_levy` row filed on
+  `goods` is never read as the place's own tax. Read by 0.24, Denmark's 4 kr. floor on a
+  carrier bag would have answered every item as a 0 % rate. A `minimum_price` row puts
+  nothing on the sale.
+
 ## [0.24.0] - 2026-12-05
 
 ### Added
