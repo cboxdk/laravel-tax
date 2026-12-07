@@ -44,6 +44,9 @@ class RuleKinds
         'read_unstated' => 'A source was read for a category and its law does not answer it (schema 2.8). '
             .'Not a rate and never an answer: a lookup falls back exactly as without it. A host can show '
             .'it through UnstatedReadings, to tell "read, and the law is silent" from "not yet covered".',
+        'deposit_not_operating' => 'The law requires a deposit that nobody charges yet (schema 2.11: Spain, '
+            .'Greece, Italy, Luxembourg). Nothing to charge on the sale; a host can show it to explain why a '
+            .'place with a deposit law charges none.',
         'self_collecting' => 'Who collects a local tax, not what it is: a filing question, not a price.',
     ];
 

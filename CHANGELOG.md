@@ -7,6 +7,14 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-07
+
+### Fixed
+
+- The rule kind `deposit_not_operating` (register schema 2.11) is reviewed and not applied: it says a
+  deposit law exists that nobody charges yet, so a sync no longer names it as a rule the engine does
+  not read.
+
 ## [0.25.0] - 2026-12-07
 
 ### Added
