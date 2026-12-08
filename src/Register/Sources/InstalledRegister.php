@@ -148,6 +148,8 @@ readonly class InstalledRegister implements TaxRegister
                 $classification = Shape::map($rate['classification'] ?? null);
                 $effective = Shape::map($rate['effective'] ?? null);
                 $percentage = Shape::text($rate['percentage'] ?? null);
+                $unit = Shape::map($rate['perUnit'] ?? null);
+                $amount = Shape::text($unit['amount'] ?? null);
 
                 $records[] = new RateRecord(
                     jurisdiction: Shape::text($rate['jurisdiction'] ?? null) ?? $code,
@@ -160,6 +162,9 @@ readonly class InstalledRegister implements TaxRegister
                     until: $this->date($effective['until'] ?? null),
                     atGeneralRate: ($rate['atGeneralRate'] ?? false) === true,
                     taxType: Shape::text($rate['taxType'] ?? null),
+                    amount: $amount === null || ! is_numeric($amount) ? null : BigDecimal::of($amount),
+                    currency: Shape::text($unit['currency'] ?? null),
+                    per: Shape::text($unit['per'] ?? null),
                 );
             }
         }

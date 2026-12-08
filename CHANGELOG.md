@@ -7,6 +7,15 @@ minor bumps may carry additive features; patches are fixes and docs).
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-08
+
+### Added
+
+- `RateRecord` carries what a per-unit row charges: `amount`, `currency` and `per` (1.50 DKK
+  per container for a Danish deposit), read from the row's `perUnit`. All three are null for a
+  percentage or a bracket table, so a consumer comparing releases can tell a changed deposit
+  from an unchanged one. Optional trailing parameters; nothing existing changes.
+
 ## [0.25.1] - 2026-12-07
 
 ### Fixed

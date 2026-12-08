@@ -45,6 +45,11 @@ readonly class RateRecord
          * does not say.
          */
         public ?string $taxType = null,
+        /** What a per-unit row charges (a deposit, a levy): 1.50 for 1.50 DKK per container. Null for a percentage or a bracket table. */
+        public ?BigDecimal $amount = null,
+        public ?string $currency = null,
+        /** The unit the amount is charged per: `container`, `item`… */
+        public ?string $per = null,
     ) {}
 
     /** Whether the record is in force on the date. */
