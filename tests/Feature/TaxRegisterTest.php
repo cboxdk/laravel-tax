@@ -117,6 +117,18 @@ it('lists the rate records a release files, and those of an older installed rele
         ->and(fn (): array => $register->rateRecords($denmark, '2020.01.01-9'))->toThrow(DatasetNotInstalled::class);
 });
 
+it('gives a per-unit record its amount, currency and unit, and a percentage record none', function (): void {
+    FakeRegister::at(config('tax.register.store'), '2026.12.08-4')
+        ->rate('eu:DK', '25')
+        ->rate('eu:DK', '', category: 'goods.beverages', extra: ['taxType' => 'deposit', 'basis' => 'per_unit', 'percentage' => null, 'perUnit' => ['amount' => '1.50', 'currency' => 'DKK', 'per' => 'container']])
+        ->install();
+
+    $records = taxRegister()->rateRecords(app(JurisdictionRepository::class)->find(new CountryCode('DK')));
+
+    expect(array_map(fn (RateRecord $r): string => ($r->taxType ?? '-').' '.($r->percentage ?? '-').' '.($r->amount ?? '-').' '.($r->currency ?? '-').' '.($r->per ?? '-'), $records))
+        ->toBe(['vat 25 - - -', 'deposit - 1.50 DKK container']);
+});
+
 it('says which records carry the general rate because the source only called the category taxable', function (): void {
     FakeRegister::at(config('tax.register.store'), '2026.10.03-3')
         ->rate('us:KS', '6.5')
